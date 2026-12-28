@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>อัลบั้มของเรา</title>
+<link href="https://fonts.googleapis.com/css2?family=Mali:wght@600&family=Sarabun:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:#e8f1f2;--card:#fff;--ink:#17333a;--accent:#0b6e75}
+@media(prefers-color-scheme:dark){:root{--bg:#10252a;--card:#1b363d;--ink:#e6f2f3;--accent:#7fd4d0}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Sarabun,sans-serif}
+main{max-width:960px;margin:auto;padding:20px}
+h1{font-family:Mali,cursive}
+button,select,.btn{font:inherit;padding:8px 14px;border-radius:8px;border:1px solid var(--accent);background:var(--card);color:var(--ink);cursor:pointer}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:18px;margin-top:20px}
+figure{margin:0;background:var(--card);padding:8px 8px 10px;box-shadow:0 3px 10px #0003}
+figure img{width:100%;aspect-ratio:1;object-fit:cover;display:block;cursor:zoom-in}
+figcaption{display:flex;gap:6px;justify-content:space-between;margin-top:8px}
+figcaption button{padding:2px 10px}
+dialog{border:0;padding:0;background:none}
+dialog img{max-width:92vw;max-height:90vh}
+dialog::backdrop{background:#000d}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <h1>อัลบั้มของเรา</h1>
+  <p id="status" role="status"></p>
+  <button id="login" hidden>เข้าสู่ระบบด้วย Google</button>
+  <section id="app" hidden>
+    <div class="bar">
+      <select id="album" aria-label="เลือกอัลบั้ม"></select>
+      <button id="newAlbum">สร้างอัลบั้ม</button>
+      <label class="btn">เพิ่มรูป<input id="files" type="file" accept="image/*" multiple hidden></label>
+    </div>
+    <div id="grid"></div>
+  </section>
+  <p><button id="logout" hidden>ออกจากระบบ</button></p>
+</main>
+<dialog id="viewer" onclick="this.close()"><img alt="รูปขนาดใหญ่"></dialog>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+// ใส่ค่าจาก Supabase ของคุณ (ห้ามใช้ service_role / secret key)
+const SUPABASE_URL = 'https://YOUR-PROJECT.supabase.co';
+const SUPABASE_KEY = 'YOUR-ANON-OR-PUBLISHABLE-KEY';
+
+const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+const $ = id => document.getElementById(id);
+const say = t => $('status').textContent = t;
+const check = ({data, error}) => { if (error) { say('เกิดข้อผิดพลาด: ' + error.message); throw error; } return data; };
+const files = () => db.storage.from('photos');
+let user;
+
+$('login').onclick = async () => check(await db.auth.signInWithOAuth({provider:'google', options:{redirectTo: location.origin + location.pathname}}));
+$('logout').onclick = async () => { await db.auth.signOut(); location.reload(); };
+
+db.auth.onAuthStateChange((event, session) => {
+  if (event === 'INITIAL_SESSION' || (event === 'SIGNED_IN' && !user)) setTimeout(() => start(session), 0);
+});
+
+async function start(session) {
+  user = session?.user;
+  $('login').hidden = !!user;
+  $('logout').hidden = !user;
+  if (!user) return;
+  if (!check(await db.rpc('is_member'))) return say('อีเมลนี้ยังไม่ได้รับเชิญ ให้เจ้าของเว็บเพิ่มอีเมลของคุณก่อน');
+  $('app').hidden = false;
+  await loadAlbums();
+}
+
+async function loadAlbums(selected) {
+  const list = check(await db.from('albums').select().order('created_at', {ascending:false}));
+  $('album').replaceChildren(...list.map(a => new Option(a.name, a.id)));
+  if (selected) $('album').value = selected;
+  await loadPhotos();
+}
+
+async function loadPhotos() {
+  const id = $('album').value;
+  $('grid').replaceChildren();
+  if (!id) return say('ยังไม่มีอัลบั้ม กด "สร้างอัลบั้ม" เพื่อเริ่ม');
+  const rows = check(await db.from('photos').select().eq('album_id', id).order('created_at', {ascending:false}));
+  if (!rows.length) return say('อัลบั้มนี้ยังว่าง กด "เพิ่มรูป" ได้เลย');
+  const links = check(await files().createSignedUrls(rows.map(r => r.path), 3600));
+  if (id !== $('album').value) return;
+  say('');
+  $('grid').replaceChildren(...rows.map((r, i) => card(r, links[i].signedUrl)));
+}
+
+function button(text, fn) {
+  const b = document.createElement('button');
+  b.textContent = text; b.onclick = fn; return b;
+}
+
+function card(row, url) {
+  const fig = document.createElement('figure');
+  const img = new Image();
+  img.src = url; img.alt = 'รูปในอัลบั้ม'; img.loading = 'lazy';
+  img.onclick = () => { $('viewer').firstElementChild.src = url; $('viewer').showModal(); };
+  const cap = document.createElement('figcaption');
+  cap.append(button('ดาวน์โหลด', async () => {
+    location.href = check(await files().createSignedUrl(row.path, 60, {download:true})).signedUrl;
+  }));
+  if (row.owner === user.id) cap.append(button('ลบ', async () => {
+    if (!confirm('ลบรูปนี้ถาวร?')) return;
+    check(await files().remove([row.path]));
+    check(await db.from('photos').delete().eq('id', row.id));
+    await loadPhotos();
+  }));
+  fig.append(img, cap);
+  return fig;
+}
+
+$('album').onchange = loadPhotos;
+$('newAlbum').onclick = async () => {
+  const name = prompt('ชื่ออัลบั้ม')?.trim();
+  if (!name) return;
+  const a = check(await db.from('albums').insert({name}).select().single());
+  await loadAlbums(a.id);
+};
+
+// ย่อรูปและเขียนใหม่ผ่าน canvas ข้อมูล GPS ในไฟล์เดิมจึงไม่ติดไปด้วย
+async function shrink(file) {
+  const bmp = await createImageBitmap(file, {imageOrientation:'from-image'});
+  const k = Math.min(1, 1920 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  g.drawImage(bmp, 0, 0, c.width, c.height);
+  return new Promise(done => c.toBlob(done, 'image/jpeg', 0.85));
+}
+
+$('files').onchange = async e => {
+  const album_id = $('album').value;
+  const list = [...e.target.files];
+  e.target.value = '';
+  if (!album_id) return say('สร้างอัลบั้มก่อนเพิ่มรูป');
+  const failed = [];
+  for (const [i, file] of list.entries()) {
+    say(`กำลังอัปโหลด ${i + 1}/${list.length}`);
+    try {
+      const blob = await shrink(file);
+      const path = `${user.id}/${crypto.randomUUID()}.jpg`;
+      check(await files().upload(path, blob, {contentType:'image/jpeg'}));
+      check(await db.from('photos').insert({album_id, path}));
+    } catch (err) { failed.push(file.name); }
+  }
+  await loadPhotos();
+  if (failed.length) say('อัปโหลดไม่สำเร็จ: ' + failed.join(', ') + ' (ลองใช้ไฟล์ JPG หรือ PNG)');
+};
+</script>
+</body>
+</html>
